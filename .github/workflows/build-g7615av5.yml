@@ -1,0 +1,84 @@
+name: Build G7615AV5
+
+on:
+  workflow_dispatch:
+    inputs:
+      wifi_driver:
+        description: 'Wi-Fi 驱动（mtwifi=MTK闭源[默认] / mt76=开源mac80211）'
+        required: true
+        default: 'mtwifi'
+        type: choice
+        options:
+          - mtwifi
+          - mt76
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt update -y
+          sudo apt install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar \
+            flex gawk gettext git gnutls-dev gperf haveged help2man intltool libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+            libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm \
+            lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync \
+            scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto \
+            xxd zlib1g-dev zstd
+
+      - name: 生成 .config
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y
+          EOF
+          # 按 README：G7615AV5 默认内置 MTK mtwifi 7.6.7.3；如选 mt76 则追加开源驱动包
+          if [ "${{ inputs.wifi_driver }}" = "mt76" ]; then
+            cat >> .config <<'EOF'
+          CONFIG_PACKAGE_kmod-mt7915e=y
+          CONFIG_PACKAGE_kmod-mt7916-firmware=y
+          CONFIG_PACKAGE_wpad-openssl=y
+          CONFIG_PACKAGE_zte-mtwifi-support=y
+          EOF
+          fi
+
+      - name: 更新并安装 Feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 展开配置并下载源码
+        run: |
+          make defconfig
+          make download -j8
+          find dl -size -1024c -exec rm -f {} \;   # 清理下载失败的残片
+
+      - name: 编译固件
+        id: compile
+        run: |
+          echo "start=$(date +%s)" >> $GITHUB_OUTPUT
+          make -j$(nproc) || make -j1 V=s          # 并行失败时单线程重跑拿到详细日志
+          echo "status=success" >> $GITHUB_OUTPUT
+
+      - name: 整理产物
+        if: steps.compile.outputs.status == 'success'
+        run: |
+          cd bin/targets/zte/zx279133
+          echo "FIRMWARE=$PWD" >> $GITHUB_ENV
+          echo "编译耗时：$(( ($(( $(date +%s)) - ${{ steps.compile.outputs.start }})) / 60 )) 分钟"
+
+      - name: 上传固件
+        if: env.FIRMWARE
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-zte-g7615av5
+          path: ${{ env.FIRMWARE }}
